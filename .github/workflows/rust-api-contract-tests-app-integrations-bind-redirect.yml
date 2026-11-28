@@ -36,7 +36,7 @@ concurrency:
 jobs:
   bind-redirect-django:
     name: bind-redirect suite vs Django
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     services:
       postgres:
@@ -87,7 +87,7 @@ jobs:
 
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.12.10"
+          python-version: "3.12.x"
           cache: pip
           cache-dependency-path: |
             apps/api/requirements/base.txt
@@ -139,7 +139,7 @@ jobs:
 
   bind-redirect-rust:
     name: bind-redirect suite vs Rust serve
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:
       postgres:
@@ -198,7 +198,7 @@ jobs:
 
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.12.10"
+          python-version: "3.12.x"
           cache: pip
           cache-dependency-path: |
             apps/api/requirements/base.txt

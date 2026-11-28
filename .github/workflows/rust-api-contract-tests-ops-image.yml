@@ -28,7 +28,7 @@ concurrency:
 jobs:
   ops-image:
     name: ops image build + F37-12 replay
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
@@ -36,7 +36,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v6
         with:
-          python-version: "3.12.10"
+          python-version: "3.12.x"
           cache: pip
           cache-dependency-path: rust-api/contract-tests/requirements.txt
 

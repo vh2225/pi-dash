@@ -4,7 +4,8 @@
 # runs twice per matrix entry: first against live Django (oracle validity),
 # then against pidash-api serve with PIDASH_DJANGO_UPSTREAM pointing at that
 # same Django and EVERY PIDASH_RUST_* flag set to 1. One matrix job per suite
-# keeps failures attributable and each job under 30 minutes.
+# keeps failures attributable and bounds each job's duration (the job cap
+# is 60 minutes; the runner shard runs 421 tests per backend and needs ~35).
 #
 # The database and Redis are reset between the two runs (drop + recreate +
 # migrate, FLUSHDB): suites must see a pristine backend on both sides, and
@@ -51,7 +52,7 @@ concurrency:
 
 jobs:
   setup:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.suites.outputs.matrix }}
     steps:
@@ -59,7 +60,7 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12.10"
+          python-version: "3.12.x"
 
       - name: Validate matrix inputs
         run: python3 rust-api/contract-tests/_harness/rust_matrix.py check
@@ -73,8 +74,13 @@ jobs:
       fail-fast: false
       matrix:
         suite: ${{ fromJSON(needs.setup.outputs.matrix) }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    # The runner shard runs 421 contract tests against each backend
+    # (Django leg alone measured 659.59s on run 43127234676); with the
+    # cached Rust build and the two legs the job needs ~35 min, well
+    # past the old 30-min cap, which cancelled it mid-Rust-leg on every
+    # main run. 60 covers a cold cargo cache with headroom.
+    timeout-minutes: 60
     services:
       postgres:
         image: postgres:16
@@ -206,6 +212,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Exact Python on purpose: the Django leg is the oracle, so it must
+      # run production's interpreter (CPython 3.12.10,
+      # apps/api/Dockerfile.api). Later 3.12.x builds carry the new
+      # html.parser, and Page.save()'s strip_tags then keeps <textarea> /
+      # <title> markup that production drops (app_pages shard). Same pin
+      # as the contract-tests job in rust-api-contract-tests.yml and the
+      # live job in rust-api-contract.yml; ubuntu-24.04 still ships 3.12.10.
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12.10"
@@ -213,6 +226,9 @@ jobs:
           cache-dependency-path: |
             apps/api/requirements/base.txt
             rust-api/contract-tests/requirements.txt
+
+      - name: Assert production html.parser (oracle must match CPython 3.12.10)
+        run: python rust-api/contract-tests/_harness/assert_legacy_html_parser.py
 
       - uses: dtolnay/rust-toolchain@stable
 

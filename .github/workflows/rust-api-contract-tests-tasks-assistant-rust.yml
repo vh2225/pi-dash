@@ -24,7 +24,7 @@ concurrency:
 jobs:
   tasks-assistant-rust-replay:
     name: tasks_assistant oracle vs Rust worker
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     services:
       postgres:
@@ -94,7 +94,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v6
         with:
-          python-version: "3.12.10"
+          python-version: "3.12.x"
           cache: pip
           cache-dependency-path: |
             apps/api/requirements.txt
