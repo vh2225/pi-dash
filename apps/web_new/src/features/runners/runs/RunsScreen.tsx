@@ -12,8 +12,10 @@ import * as React from "react";
 
 import type { AgentRun } from "@pidash/api-client";
 import { useRunnersArea } from "../area.js";
+import { useRunners } from "../api/queries.js";
 import { useCancelRun, useRun, useRuns } from "../api/runs.js";
 import { RUN_CANCEL_FAILED, RUN_CANCEL_FAILED_TITLE, RunDetail } from "./RunDetail.js";
+import { runExecutorLabel } from "./runsModel.js";
 import { parseRunsPage, runsHref } from "./runsPage.js";
 import { RunsList } from "./RunsList.js";
 import { notifyError } from "../../../shared/shell/index.js";
@@ -37,6 +39,8 @@ export function RunsScreen({ search, selectedRunId }: RunsScreenProps): React.Re
   const list = useRuns(area.scope.workspaceSlug, area.workspaceId, area.scope.projectId ?? null, page);
   const detail = useRun(area.scope.workspaceSlug, selectedRunId);
   const cancel = useCancelRun(area.scope.workspaceSlug);
+  // Shares the overview's list cache: names engine runs by their machine.
+  const runners = useRunners(area.scope.workspaceSlug, area.workspaceId, area.scope.projectId ?? null, area.allowed);
 
   function goToPage(next: number): void {
     void navigate({ href: runsHref(area.base, next), replace: true });
@@ -61,13 +65,30 @@ export function RunsScreen({ search, selectedRunId }: RunsScreenProps): React.Re
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <RunsList data={list.data} loading={list.isPending} page={page} onPage={goToPage} onSelect={selectRun} />
+      <RunsList
+        data={list.data}
+        loading={list.isPending}
+        // A failed read or refetch: RunsList shows it only when it has no
+        // rows to keep, so a cached empty page does not read as "No runs yet".
+        // A page that has never loaded goes back to pending (isError false)
+        // when a retry or poll starts; its last error still stands until a
+        // read succeeds.
+        failed={list.isError || (list.data === undefined && list.errorUpdatedAt > 0)}
+        page={page}
+        onPage={goToPage}
+        onSelect={selectRun}
+        // Hold the button while a retry or the poll is in flight, and
+        // never cancel a request that may be about to recover the list.
+        retrying={list.isFetching}
+        onRetry={() => void list.refetch({ cancelRefetch: false })}
+      />
       <div className="min-h-0 flex-1 overflow-auto border-t border-(--border) p-(--space-6)">
         <RunDetail
           state={state}
           run={detail.data ?? null}
           cancelling={cancel.isPending}
           onCancel={cancelRun}
+          executorText={(run) => runExecutorLabel(run, runners.data)}
           schedulerHref={(run) => {
             const href = schedulerBindingHref(run);
             return href === null ? null : `/${area.scope.workspaceSlug}${href}`;
