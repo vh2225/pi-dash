@@ -8,6 +8,8 @@ must reproduce them byte for byte.
 
 import pytest
 
+from _harness.diffs import expect, is_rust
+
 from .conftest import ENVELOPE_KEYS, issue_url
 
 pytestmark = pytest.mark.contract
@@ -37,6 +39,7 @@ ISSUE_ROW_KEYS = {
     "git_work_branch",
     "created_via",
     "agent_executor",
+    "work_type",
     "created_by",
     "updated_by",
     "project",
@@ -46,13 +49,20 @@ ISSUE_ROW_KEYS = {
     "estimate_point",
     "type",
     "assigned_pod",
+    "assigned_runner",
+    "assigned_runner_detail",
+    "dispatch_wait",
     "assignees",
     "labels",
 }
 
 ISSUE_WRITE_KEYS = ISSUE_ROW_KEYS | {"relations_summary", "has_open_blockers"}
 
-ISSUE_DETAIL_KEYS = ISSUE_WRITE_KEYS | {"relations"}
+ISSUE_DETAIL_KEYS = (
+    ISSUE_WRITE_KEYS
+    | {"relations"}
+    | expect("DIFF-68", django=set(), rust={"code_reviews"})
+)
 
 
 def test_issue_list_shape(api, world):
@@ -123,6 +133,25 @@ def test_issue_create_invalid(api, world):
         "name": ["This field is required."],
         "priority": ['"bogus" is not a valid choice.'],
     }
+
+
+def test_issue_patch_executor_translates(api, world, db_conn):
+    # #2903: a cloud_agent write through the v1 serializer is stored as
+    # local_runner (normalize_issue_executor parity).
+    response = api.patch(
+        issue_url(world, world["issue"]["id"]),
+        json={"agent_executor": "cloud_agent"},
+    )
+    assert response.status_code == 200, response.text
+    from _harness.db import fetchone, get_database_url
+
+    db_conn.commit()
+    row = fetchone(
+        get_database_url(),
+        "SELECT agent_executor FROM issues WHERE id=%s",
+        (world["issue"]["id"],),
+    )
+    assert row["agent_executor"] == "local_runner"
 
 
 def test_issue_patch_bad_state(api, world):
@@ -304,3 +333,29 @@ def test_advanced_search_datetimes_utc_for_non_utc_user(api, db, world):
     assert "2026-10-02T23:17:12.025108Z" in [
         row["completed_at"] for row in completed
     ]
+
+
+def test_hidden_state_name_filter_diverges(api, world, seeder, db):
+    """NEWPIDASH-417 (DIFF-69): filtering work items by a hidden state's
+    NAME resolves on the new system but Django 400s.
+
+    The name resolver (`states_lookup_sql`) intentionally skips the new
+    `StateManager` hidden exclusion so issues already in Todo stay
+    filterable by name; triage names still 400 on both backends.
+    """
+    ws, project, issue = world["workspace"], world["project"], world["issue"]
+    seeder.create_state(ws["id"], project["id"], name="Loud Backlog")
+    hidden = seeder.create_state(
+        ws["id"], project["id"], name="Sneaky Todo", group="unstarted")
+    db.execute("UPDATE states SET is_hidden = true WHERE id = %s",
+               (hidden["id"],))
+    db.execute("UPDATE issues SET state_id = %s WHERE id = %s",
+               (hidden["id"], issue["id"]))
+    resp = api.get(issue_url(world), params={"state": "Sneaky Todo"})
+    assert resp.status_code == expect("DIFF-69", django=400, rust=200)
+    if is_rust():
+        assert {row["id"] for row in resp.json()["results"]} == {issue["id"]}
+    else:
+        assert resp.json() == {
+            "error": "Unknown state name(s): Sneaky Todo. Valid states: Loud Backlog."
+        }
