@@ -30,6 +30,10 @@ pub const EXIT_BROKEN_PIPE: i32 = 141;
 const STDOUT_PANIC_PREFIX: &str = "failed printing to stdout: ";
 
 /// Install the broken-pipe hook in front of the current panic hook.
+///
+/// The hook ends the whole process: a stdout broken-pipe panic on any
+/// thread, not only the main one, exits with [`EXIT_BROKEN_PIPE`]. That is
+/// intended for one-shot commands, whose only job is that output.
 pub fn install() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {

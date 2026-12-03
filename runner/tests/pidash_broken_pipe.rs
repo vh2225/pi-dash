@@ -61,6 +61,9 @@ fn run_with_closed_stdout(
         .env_remove("PIDASH_ALLOW_OPERATOR")
         .env_remove("PIDASH_ISSUE_IDENTIFIER")
         .env_remove("RUST_BACKTRACE")
+        // Inside a Pi Dash Agent session this names the installed daemon
+        // binary, and the mismatch warning would land on stderr.
+        .env_remove("PIDASH_RUNNER_EXE")
         .envs(envs.iter().map(|(k, v)| (*k, v.as_str())))
         .args(args)
         .stdin(Stdio::null())
@@ -155,4 +158,22 @@ fn bare_pidash_help_with_closed_stdout_exits_quietly() {
     std::fs::write(config_dir.path().join("config.toml"), "").unwrap();
     let (status, stderr) = run_with_closed_stdout(config_dir.path(), &[], &[]);
     assert_quiet_broken_pipe_exit(status, &stderr);
+}
+
+/// Outside an agent run, clap renders `--help` (top level and
+/// subcommand) and `--version` itself; with stdout closed it must not
+/// report success for output that was never delivered.
+#[test]
+fn clap_help_and_version_with_closed_stdout_exit_quietly() {
+    let config_dir = tempfile::tempdir().unwrap();
+    for args in [
+        &["--help"][..],
+        &["-h"][..],
+        &["issue", "--help"][..],
+        &["help", "issue"][..],
+        &["--version"][..],
+    ] {
+        let (status, stderr) = run_with_closed_stdout(config_dir.path(), &[], args);
+        assert_quiet_broken_pipe_exit(status, &stderr);
+    }
 }

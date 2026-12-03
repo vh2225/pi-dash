@@ -539,6 +539,10 @@ fn run_crud(code: i32) -> Result<()> {
 /// behaviour on a broken socket or child pipe must not change. The
 /// short-lived Pi Dash Agent helper (`pidash __engine`) is covered too: if
 /// the agent stops reading its stdout, it exits 141 instead of panicking.
+/// Its caller is the agent's command-backed auth, which only reads stdout
+/// and treats any non-zero exit as a failed token fetch; the daemon never
+/// runs it and records refusals itself (IPC `EngineModelToken`), so no
+/// diagnostic depended on the panic text.
 fn quiet_on_broken_pipe(command: Option<&Command>) -> bool {
     !matches!(command, Some(Command::Run(_)))
 }

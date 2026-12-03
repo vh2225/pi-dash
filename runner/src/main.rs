@@ -28,7 +28,20 @@ fn main() -> Result<()> {
         print!("{}", cli::agent_help());
         return Ok(());
     }
-    let cli = cli::Cli::parse();
+    let cli = match cli::Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(err) => {
+            // `--help` / `--version` go to stdout. `Cli::parse()` would
+            // drop a write error and exit 0, so a closed stdout gets the
+            // same quiet 141 as every other one-shot output. Usage errors
+            // go to stderr and keep clap's exit code.
+            let printed = err.print();
+            if !err.use_stderr() {
+                pidash::util::broken_pipe::exit_on_broken_pipe(printed)?;
+            }
+            std::process::exit(err.exit_code());
+        }
+    };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
