@@ -12,7 +12,6 @@ import { createAppClient, resetAppClient } from "../../../../core/api/client.js"
 import { edition } from "../../../../core/edition/index.js";
 import { resetRegisteredStores } from "../../../../core/session/index.js";
 import { setSessionClient } from "../../../../core/session/queries.js";
-import { agentReasonMessage } from "../../../../shared/lib/agentReasons.js";
 import { pickerKeys } from "../../../../shared/pickers/index.js";
 import { notifyError } from "../../../../shared/shell/index.js";
 import { pickerStatesQueryOptions } from "../../../../shared/pickers/reference.js";
@@ -520,57 +519,36 @@ describe("SidebarRow", () => {
 });
 
 describe("selectExecutionSelection", () => {
-  const localProject = { default_agent_executor: "local_runner" };
-
-  it("pins cloud and managed agents over the pod", () => {
-    expect(selectExecutionSelection(issueFixture({ agent_executor: "cloud_agent" }), localProject)).toEqual({
-      type: "agent",
-      executor: "cloud_agent",
+  it("never renders a legacy executor as an agent row", () => {
+    expect(selectExecutionSelection(issueFixture({ agent_executor: "cloud_agent" }))).toEqual({
+      type: "pod",
+      podId: POD_A,
     });
-    expect(selectExecutionSelection(issueFixture({ agent_executor: "managed_runner" }), localProject)).toEqual({
-      type: "agent",
-      executor: "managed_runner",
-    });
+    expect(
+      selectExecutionSelection(issueFixture({ agent_executor: "managed_runner", assigned_pod_id: null }))
+    ).toBeNull();
   });
 
-  it("reads the pod for the local executor and nothing for an unpinned local item", () => {
-    expect(selectExecutionSelection(issueFixture(), localProject)).toEqual({ type: "pod", podId: POD_A });
-    expect(selectExecutionSelection(issueFixture({ assigned_pod_id: null }), localProject)).toBeNull();
-    expect(selectExecutionSelection(issueFixture({ assigned_pod_id: undefined }), localProject)).toBeNull();
+  it("reads the pod and nothing for an unpinned item", () => {
+    expect(selectExecutionSelection(issueFixture())).toEqual({ type: "pod", podId: POD_A });
+    expect(selectExecutionSelection(issueFixture({ assigned_pod_id: null }))).toBeNull();
+    expect(selectExecutionSelection(issueFixture({ assigned_pod_id: undefined }))).toBeNull();
   });
 
   it("reads the pinned runner over the pod", () => {
-    expect(
-      selectExecutionSelection(issueFixture({ assigned_pod_id: POD_A, assigned_runner_id: "runner-1" }), localProject)
-    ).toEqual({ type: "runner", runnerId: "runner-1", podId: POD_A });
+    expect(selectExecutionSelection(issueFixture({ assigned_pod_id: POD_A, assigned_runner_id: "runner-1" }))).toEqual({
+      type: "runner",
+      runnerId: "runner-1",
+      podId: POD_A,
+    });
   });
 
   it("keeps a runner without a pod readable with an empty pod", () => {
-    expect(
-      selectExecutionSelection(issueFixture({ assigned_pod_id: null, assigned_runner_id: "runner-1" }), localProject)
-    ).toEqual({ type: "runner", runnerId: "runner-1", podId: "" });
-  });
-
-  it("inherits a cloud project default when the issue pins no executor", () => {
-    expect(
-      selectExecutionSelection(issueFixture({ agent_executor: null }), { default_agent_executor: "cloud_agent" })
-    ).toEqual({ type: "agent", executor: "cloud_agent" });
-  });
-
-  it("inherits a managed project default when the issue pins no executor", () => {
-    expect(
-      selectExecutionSelection(issueFixture({ agent_executor: null, assigned_pod_id: null }), {
-        default_agent_executor: "managed_runner",
-      })
-    ).toEqual({ type: "agent", executor: "managed_runner" });
-  });
-
-  it("keeps an explicit issue override over the project default", () => {
-    expect(
-      selectExecutionSelection(issueFixture({ agent_executor: "local_runner", assigned_pod_id: POD_B }), {
-        default_agent_executor: "cloud_agent",
-      })
-    ).toEqual({ type: "pod", podId: POD_B });
+    expect(selectExecutionSelection(issueFixture({ assigned_pod_id: null, assigned_runner_id: "runner-1" }))).toEqual({
+      type: "runner",
+      runnerId: "runner-1",
+      podId: "",
+    });
   });
 });
 
@@ -598,6 +576,7 @@ function CachedSidebar({
       issue={issue.data}
       project={project}
       editable={editable}
+      canRun
     />
   );
 }
@@ -687,12 +666,14 @@ describe("SidebarProperties", () => {
         issue={issueFixture()}
         project={projectFixture()}
         editable
+        canRun
       />,
       queryClient
     );
     const labels = screen.getAllByRole("group").map((group) => group.getAttribute("aria-labelledby") ?? "");
-    expect(labels.length).toBe(9);
+    expect(labels.length).toBe(10);
     for (const text of [
+      "Agent run",
       "State",
       "Assignees",
       "Runs on",
@@ -705,8 +686,116 @@ describe("SidebarProperties", () => {
     ]) {
       expect(screen.getByText(text)).toBeInTheDocument();
     }
+    const groups = screen.getAllByRole("group");
+    expect(groups[0]).toHaveTextContent("Agent run");
     await waitFor(() => expect(row("Created by")).toHaveTextContent("Ada L"));
     expect(within(row("Created by")).queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("offers rework on the finished issue and moves it to In Progress", async () => {
+    const { queryClient, writes } = harness();
+    wrap(
+      <SidebarProperties
+        workspaceSlug={SLUG}
+        workspaceId={WORKSPACE_ID}
+        projectId={PROJECT}
+        issue={issueFixture()}
+        project={projectFixture()}
+        editable
+        canRun
+      />,
+      queryClient
+    );
+    // The lazy row mounts behind a same-label placeholder; poll a fresh
+    // query so the assertion lands on the settled control.
+    await waitFor(() => expect(within(row("Agent run")).getByRole("button", { name: "Rework" })).toBeEnabled());
+    const rework = within(row("Agent run")).getByRole("button", { name: "Rework" });
+    expect(rework.className).toContain("bg-(--accent)");
+    fireEvent.click(rework);
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0]?.body).toEqual({ state_id: STARTED_STATE });
+  });
+
+  it("offers an extra run for an issue that already runs", async () => {
+    const { queryClient } = harness();
+    wrap(
+      <SidebarProperties
+        workspaceSlug={SLUG}
+        workspaceId={WORKSPACE_ID}
+        projectId={PROJECT}
+        issue={issueFixture({ state_id: STARTED_STATE })}
+        project={projectFixture()}
+        editable
+        canRun
+      />,
+      queryClient
+    );
+    await waitFor(() =>
+      expect(within(row("Agent run")).getByRole("button", { name: "Start Extra Run" })).toBeEnabled()
+    );
+  });
+
+  it("offers a fresh start for an issue outside every running state", async () => {
+    const { queryClient, writes } = harness();
+    wrap(
+      <SidebarProperties
+        workspaceSlug={SLUG}
+        workspaceId={WORKSPACE_ID}
+        projectId={PROJECT}
+        issue={issueFixture({ state_id: null })}
+        project={projectFixture()}
+        editable
+        canRun
+      />,
+      queryClient
+    );
+    await waitFor(() => expect(within(row("Agent run")).getByRole("button", { name: "Start Run" })).toBeEnabled());
+    fireEvent.click(within(row("Agent run")).getByRole("button", { name: "Start Run" }));
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0]?.body).toEqual({ state_id: STARTED_STATE });
+  });
+
+  it("keeps the run row inert without a workspace, standing, or policy", async () => {
+    const cases: Array<{ workspaceId?: string | null; editable?: boolean; canRun?: boolean }> = [
+      { workspaceId: null },
+      { editable: false },
+      { canRun: false },
+    ];
+    for (const props of cases) {
+      const { queryClient } = harness();
+      const { unmount } = wrap(
+        <SidebarProperties
+          workspaceSlug={SLUG}
+          workspaceId={props.workspaceId === undefined ? WORKSPACE_ID : props.workspaceId}
+          projectId={PROJECT}
+          issue={issueFixture()}
+          project={projectFixture()}
+          editable={props.editable ?? true}
+          canRun={props.canRun ?? true}
+        />,
+        queryClient
+      );
+      const found = await within(row("Agent run")).findByRole("button", { name: "Rework" });
+      expect(found).toBeDisabled();
+      unmount();
+    }
+  });
+
+  it("holds a placeholder while the states read is failing", () => {
+    const { queryClient } = harness({ statesStatus: 500 });
+    wrap(
+      <SidebarProperties
+        workspaceSlug={SLUG}
+        workspaceId={WORKSPACE_ID}
+        projectId={PROJECT}
+        issue={issueFixture()}
+        project={projectFixture()}
+        editable
+        canRun
+      />,
+      queryClient
+    );
+    expect(within(row("Agent run")).queryByRole("button")).not.toBeInTheDocument();
   });
 
   it("mounts the worklog section in cloud", async () => {
@@ -738,6 +827,7 @@ describe("SidebarProperties", () => {
           issue={issueFixture()}
           project={projectFixture()}
           editable
+          canRun
         />,
         queryClient
       );
@@ -757,6 +847,7 @@ describe("SidebarProperties", () => {
         issue={issueFixture()}
         project={projectFixture()}
         editable
+        canRun
       />,
       queryClient
     );
@@ -774,6 +865,7 @@ describe("SidebarProperties", () => {
         issue={issueFixture({ created_by: null, assignee_ids: [] })}
         project={projectFixture()}
         editable
+        canRun
       />,
       queryClient
     );
@@ -790,11 +882,12 @@ describe("SidebarProperties", () => {
         issue={issueFixture({ created_by: null })}
         project={projectFixture()}
         editable
+        canRun
       />,
       queryClient
     );
     expect(screen.queryByText("Created by")).not.toBeInTheDocument();
-    expect(screen.getAllByRole("group")).toHaveLength(8);
+    expect(screen.getAllByRole("group")).toHaveLength(9);
   });
 
   it("masks an intake-bot creator in the row", async () => {
@@ -806,6 +899,7 @@ describe("SidebarProperties", () => {
         issue={issueFixture({ created_by: BOT })}
         project={projectFixture()}
         editable
+        canRun
       />,
       queryClient
     );
@@ -822,6 +916,7 @@ describe("SidebarProperties", () => {
         issue={issueFixture({ created_by: AGENT_BOT })}
         project={projectFixture()}
         editable
+        canRun
       />,
       queryClient
     );
@@ -838,6 +933,7 @@ describe("SidebarProperties", () => {
         issue={issueFixture({ created_by: ADA })}
         project={projectFixture()}
         editable
+        canRun
       />,
       queryClient
     );
@@ -851,7 +947,7 @@ describe("SidebarProperties", () => {
     await waitFor(() => expect(row("Created by")).toHaveTextContent("Ada L"));
   });
 
-  it("labels the execution row Pod when the project offers no cloud agent", async () => {
+  it("labels the execution row Runs on whatever the project's executor options", async () => {
     const { queryClient } = harness();
     wrap(
       <SidebarProperties
@@ -862,19 +958,16 @@ describe("SidebarProperties", () => {
           agent_executor_options: [{ kind: "local_runner", available: true, reason_code: "" }],
         })}
         editable
+        canRun
       />,
       queryClient
     );
-    expect(screen.getByText("Pod")).toBeInTheDocument();
-    expect(screen.queryByText("Runs on")).not.toBeInTheDocument();
+    expect(screen.getByText("Runs on")).toBeInTheDocument();
+    expect(screen.queryByText("Pod")).not.toBeInTheDocument();
   });
 
-  it("renders every control disabled for guests, archived and synced items", () => {
-    for (const state of [
-      { editable: false },
-      { editable: true, issue: { archived_at: "2024-03-04" } },
-      { editable: true, issue: { is_synced: true } },
-    ]) {
+  it("renders every control disabled for guests and archived items", () => {
+    for (const state of [{ editable: false }, { editable: true, issue: { archived_at: "2024-03-04" } }]) {
       const { queryClient } = harness();
       const { unmount } = wrap(
         <SidebarProperties
@@ -883,6 +976,7 @@ describe("SidebarProperties", () => {
           issue={issueFixture(state.issue)}
           project={projectFixture()}
           editable={state.editable}
+          canRun
         />,
         queryClient
       );
@@ -891,6 +985,24 @@ describe("SidebarProperties", () => {
         expect(control).toBeDisabled();
       }
       unmount();
+    }
+  });
+
+  it("keeps workflow rows editable on synced items", () => {
+    const { queryClient } = harness();
+    wrap(
+      <SidebarProperties
+        workspaceSlug={SLUG}
+        projectId={PROJECT}
+        issue={issueFixture({ is_synced: true })}
+        project={projectFixture()}
+        editable
+        canRun
+      />,
+      queryClient
+    );
+    for (const label of ["State", "Assignees", "Runs on", "Priority"]) {
+      expect(within(row(label)).getByRole("button")).toBeEnabled();
     }
   });
 
@@ -903,6 +1015,7 @@ describe("SidebarProperties", () => {
         issue={issueFixture({ assignee_ids: [ADA] })}
         project={projectFixture()}
         editable={false}
+        canRun
       />,
       queryClient
     );
@@ -923,6 +1036,7 @@ describe("SidebarProperties", () => {
         issue={issueFixture({ assigned_pod_id: POD_A, assigned_runner_id: RUNNER_GPU })}
         project={projectFixture()}
         editable
+        canRun
       />,
       queryClient
     );
@@ -977,6 +1091,7 @@ describe("SidebarProperties", () => {
         })}
         project={projectFixture()}
         editable
+        canRun
       />,
       queryClient
     );
@@ -992,6 +1107,7 @@ describe("SidebarProperties", () => {
         issue={issueFixture()}
         project={projectFixture()}
         editable
+        canRun
       />,
       queryClient
     );
@@ -1018,6 +1134,7 @@ describe("SidebarProperties", () => {
         issue={issueFixture()}
         project={projectFixture()}
         editable
+        canRun
       />,
       first.queryClient
     );
@@ -1032,6 +1149,7 @@ describe("SidebarProperties", () => {
         issue={issueFixture()}
         project={projectFixture()}
         editable
+        canRun
       />,
       second.queryClient
     );
@@ -1047,6 +1165,7 @@ describe("SidebarProperties", () => {
         issue={issueFixture()}
         project={projectFixture()}
         editable
+        canRun
       />,
       queryClient
     );
@@ -1066,6 +1185,7 @@ describe("SidebarProperties", () => {
         issue={issueFixture({ assignee_ids: [ADA] })}
         project={projectFixture()}
         editable
+        canRun
       />,
       queryClient
     );
@@ -1084,6 +1204,7 @@ describe("SidebarProperties", () => {
         issue={issueFixture({ assignee_ids: [] })}
         project={projectFixture()}
         editable
+        canRun
       />,
       queryClient
     );
@@ -1103,6 +1224,7 @@ describe("SidebarProperties", () => {
         issue={issueFixture()}
         project={projectFixture()}
         editable
+        canRun
       />,
       queryClient
     );
@@ -1113,42 +1235,23 @@ describe("SidebarProperties", () => {
     expect(writes[0]!.body).toEqual({ priority: "low" });
   });
 
-  it("shows the inherited cloud target for an issue with no executor override", async () => {
+  it("shows the issue's pod even when the project's legacy default is an agent", async () => {
     const project = projectFixture({ default_agent_executor: "cloud_agent" });
     const { queryClient } = harness({ project });
     wrap(
       <SidebarProperties
         workspaceSlug={SLUG}
         projectId={PROJECT}
-        issue={issueFixture({ agent_executor: null })}
+        issue={issueFixture({ agent_executor: "managed_runner" })}
         project={project}
         editable
+        canRun
       />,
       queryClient
     );
-    // The trigger names the inherited agent, not the pod the issue
-    // happens to carry.
-    await waitFor(() => expect(within(row("Runs on")).getByRole("button")).toHaveTextContent("Pi Dash Cloud Agent"));
-    expect(within(row("Runs on")).queryByText("WEB_pod_a")).not.toBeInTheDocument();
-  });
-
-  it("shows the inherited managed target for an issue with no executor override", async () => {
-    const project = projectFixture({
-      agent_executor_options: [{ kind: "managed_runner", available: true, reason_code: "" }],
-      default_agent_executor: "managed_runner",
-    });
-    const { queryClient } = harness({ project });
-    wrap(
-      <SidebarProperties
-        workspaceSlug={SLUG}
-        projectId={PROJECT}
-        issue={issueFixture({ agent_executor: null, assigned_pod_id: null })}
-        project={project}
-        editable
-      />,
-      queryClient
-    );
-    await waitFor(() => expect(within(row("Pod")).getByRole("button")).toHaveTextContent("Pi Dash Agent (desktop)"));
+    // Runner is the only executor: a legacy value never renders an agent.
+    await waitFor(() => expect(within(row("Runs on")).getByRole("button")).toHaveTextContent("WEB_pod_a"));
+    expect(screen.queryByText(/Pi Dash Cloud Agent|Pi Dash Agent/)).not.toBeInTheDocument();
   });
 
   it("names the current state before the picker opens", async () => {
@@ -1160,6 +1263,7 @@ describe("SidebarProperties", () => {
         issue={issueFixture()}
         project={projectFixture()}
         editable
+        canRun
       />,
       queryClient
     );
@@ -1176,6 +1280,7 @@ describe("SidebarProperties", () => {
         issue={issueFixture({ state_id: null, assignee_ids: [], assigned_pod_id: null })}
         project={projectFixture()}
         editable
+        canRun
       />,
       queryClient
     );
@@ -1197,6 +1302,7 @@ describe("SidebarProperties", () => {
         issue={issueFixture()}
         project={projectFixture()}
         editable
+        canRun
       />,
       queryClient
     );
@@ -1214,40 +1320,20 @@ describe("SidebarProperties", () => {
         issue={issueFixture()}
         project={projectFixture()}
         editable
+        canRun
       />,
       queryClient
     );
     fireEvent.click(within(row("Runs on")).getByRole("button"));
     await screen.findByRole("option", { name: /WEB_pod_b/ });
-    // Unavailable agent rows carry their reason and never activate.
-    const cloud = screen.getByRole("option", { name: /Pi Dash Cloud Agent/ });
-    expect(cloud).toBeDisabled();
-    expect(cloud).toHaveTextContent(agentReasonMessage("cloud_agent_unavailable"));
+    // No executor rows: Runner is the only executor.
+    expect(screen.queryByRole("option", { name: /Pi Dash Cloud Agent/ })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("option", { name: /WEB_pod_b/ }));
     await waitFor(() => expect(writes).toHaveLength(1));
     expect(writes[0]!.body).toEqual({
       assigned_pod_id: POD_B,
       assigned_runner_id: null,
       agent_executor: "local_runner",
-    });
-  });
-
-  it("patches a managed-agent pick to the executor with no pod", async () => {
-    const project = projectFixture({
-      agent_executor_options: [{ kind: "managed_runner", available: true, reason_code: "" }],
-    });
-    const { queryClient, writes } = harness({ project });
-    wrap(
-      <SidebarProperties workspaceSlug={SLUG} projectId={PROJECT} issue={issueFixture()} project={project} editable />,
-      queryClient
-    );
-    fireEvent.click(within(row("Pod")).getByRole("button"));
-    fireEvent.click(await screen.findByRole("option", { name: /Pi Dash Agent \(desktop\)/ }));
-    await waitFor(() => expect(writes).toHaveLength(1));
-    expect(writes[0]!.body).toEqual({
-      assigned_pod_id: null,
-      assigned_runner_id: null,
-      agent_executor: "managed_runner",
     });
   });
 
@@ -1261,6 +1347,7 @@ describe("SidebarProperties", () => {
         issue={issueFixture()}
         project={projectFixture()}
         editable
+        canRun
       />,
       queryClient
     );
@@ -1308,6 +1395,7 @@ describe("IssuePropertiesSidebar", () => {
         projectId={PROJECT}
         issue={issueFixture()}
         editable
+        canRun
         client={gated}
       />,
       queryClient
@@ -1328,6 +1416,7 @@ describe("IssuePropertiesSidebar", () => {
         projectId={PROJECT}
         issue={issueFixture()}
         editable
+        canRun
         client={client}
       />,
       queryClient
@@ -1344,6 +1433,7 @@ describe("IssuePropertiesSidebar", () => {
         projectId={PROJECT}
         issue={issueFixture()}
         editable
+        canRun
         client={client}
       />,
       queryClient
@@ -1372,6 +1462,7 @@ describe("IssuePropertiesSidebar", () => {
         projectId={PROJECT}
         issue={issueFixture()}
         editable
+        canRun
         client={client}
       />,
       queryClient

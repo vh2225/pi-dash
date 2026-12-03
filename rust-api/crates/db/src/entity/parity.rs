@@ -4,7 +4,7 @@
 //! table name, column names, types and nullability, `unique` flags both ways
 //! against full single-column unique indexes, every `has_one` edge's target
 //! column, and that every OSS table has an entity. All drift is listed in
-//! one failure. Django stays the schema owner: after
+//! one failure. The Rust migrator owns the schema (NEWPIDASH-380): after
 //! a Django sync the entities are regenerated (see `super`'s module doc and
 //! `rust-api/README.md`) and this test proves the regen matches.
 //!
@@ -422,6 +422,7 @@ parity_tests!(
     description_versions,
     descriptions,
     dev_machine,
+    engine_credential,
     device_sessions,
     devices,
     draft_issue_assignees,
@@ -430,6 +431,7 @@ parity_tests!(
     draft_issue_modules,
     draft_issues,
     email_notification_logs,
+    engine_credential,
     estimate_points,
     estimates,
     exporters,
@@ -438,6 +440,7 @@ parity_tests!(
     git_comment_syncs,
     git_issue_syncs,
     git_provider_accounts,
+    git_provider_install_sessions,
     git_repositories,
     git_repository_bindings,
     git_webhook_deliveries,

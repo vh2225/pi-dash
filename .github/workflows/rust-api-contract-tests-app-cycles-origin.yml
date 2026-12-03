@@ -44,7 +44,7 @@ concurrency:
 jobs:
   origin:
     name: app_cycles origin (${{ matrix.config }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -246,6 +246,19 @@ jobs:
             (echo > /dev/tcp/127.0.0.1/8000) >/dev/null 2>&1 && break
             sleep 2
           done
+
+      - name: Apply Rust migrations (release migrator)
+        if: env.DJANGO_EXIT == '0'
+        working-directory: rust-api
+        run: |
+          # NEWPIDASH-380: Rust services gate startup on the read-only
+          # `migrate check` and never run DDL, so the release migrator
+          # runs first: `up` imports the Django baseline without
+          # rerunning it, then applies the Rust-only migrations on the
+          # same database the service below uses (the owner URL may
+          # carry different credentials but must target the same DB).
+          export MIGRATOR_DATABASE_URL="$DATABASE_URL"
+          ./target/debug/pidash-api migrate up
 
       - name: Start Rust server (all flags on)
         if: env.DJANGO_EXIT == '0'

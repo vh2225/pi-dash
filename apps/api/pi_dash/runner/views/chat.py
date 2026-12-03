@@ -250,11 +250,12 @@ class AgentChatWarmEndpoint(APIView):
                 return Response({"error": unavailable}, status=status.HTTP_409_CONFLICT)
             if session.active_message_id is not None or session.active_turn_id:
                 return Response({"ok": True, "skipped": "chat_turn_active"})
-            # Chat is accepted concurrently with an issue run: the runner serves
-            # chat in a dedicated worktree, isolated from the issue pool (design
-            # make_chat_issue_parallel_working §3.4). "Busy" still gates ISSUE
-            # assignment in the matcher, but no longer blocks chat. Offline /
-            # revoked / paused runners are still rejected above via
+            # Chat is accepted here even while the runner is busy, and it runs
+            # alongside the issue run: an engine runner serves the turn on the
+            # shared engine app-server in <data_dir>/engine/chat, outside every
+            # task folder — no runner_busy refusal, no chat_warm_skipped
+            # (NEWPIDASH-336, design engine_shared_app_server §4.6). Offline /
+            # revoked / paused runners are rejected above via
             # _runner_unavailable_error().
             chat_service.enqueue_chat_warm_after_commit(
                 runner.id,
@@ -309,12 +310,13 @@ class AgentChatMessageListEndpoint(APIView):
             unavailable = _runner_unavailable_error(runner)
             if unavailable:
                 return Response({"error": unavailable}, status=status.HTTP_409_CONFLICT)
-            # Chat is accepted concurrently with an issue run: the runner serves
-            # chat in a dedicated worktree, isolated from the issue pool (design
-            # make_chat_issue_parallel_working §3.4). "Busy" still gates ISSUE
-            # assignment in the matcher, but no longer blocks chat. Offline /
-            # revoked / paused runners are still rejected above via
-            # _runner_unavailable_error().
+            # Chat is accepted here even while the runner is busy, and it runs
+            # alongside the issue run: an engine runner serves the turn on the
+            # shared engine app-server in <data_dir>/engine/chat, outside every
+            # task folder, so there is no runner_busy refusal (NEWPIDASH-336,
+            # design engine_shared_app_server §4.6). The per-session
+            # chat_turn_active rule still applies. Offline / revoked / paused
+            # runners are rejected above via _runner_unavailable_error().
             if session.active_message_id is not None or session.active_turn_id:
                 return Response(
                     {"error": "chat_turn_active"},
